@@ -1,11 +1,6 @@
 
 ![evolution agent](https://github.com/user-attachments/assets/c9e27cd7-2ed0-4f5b-8349-865bd07936b6)
 
-
-Here is a vivid, comprehensive wiki **Home** page you can paste into `https://github.com/AGI-Corporation/evolution-agent/wiki` and then expand into subpages as the project grows. [github](https://github.com/AGI-Corporation/evolution-agent/wiki)
-
-***
-
 # Evolution Agent
 
 The **Evolution Agent** is an experimental AI-native agent system that doesn’t just execute tasks – it **evolves** them. Built on top of the AGI-Corporation/ralph foundation, it treats prompts, tools, and workflows as living organisms that adapt to their environment: your repo, your users, and your constraints. [github](https://github.com/AGI-Corporation/evolution-agent/wiki)
