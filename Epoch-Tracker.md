@@ -1,140 +1,95 @@
-# Epoch Tracker
+# Epoch Tracker: Lifecycle & Fitness Accounting
 
-> **File:** `evolution/epoch_tracker.py`
-> **Added:** 2026-03-27
-> **Module status:** Active
+> **Module:** `evolution/epoch_tracker.py`
+> **Status:** Production / Active
+> **Last Updated:** 2026-03-27
 
----
+## 📖 Overview
 
-## Overview
+The **Epoch Tracker** is the immutable ledger and lifecycle management layer for `evolution-agent`. It provides the "natural selection" logic that drives the evolutionary loop by tracking every agent version across time, recording its performance, and maintaining a historical **Hall of Fame**.
 
-The **Epoch Tracker** is the lifecycle and fitness-accounting layer of the Evolution-Agent framework. It sits at the center of the evolutionary control loop, between the Supervisor's evaluation cycles and the mutation/selection pipeline.
-
-It is responsible for:
-
-- **Registering** every agent version spawned in an epoch (with full lineage via `parent_id`)
-- **Logging** fitness scores once an agent has been evaluated
-- **Selecting** the top-N fittest survivors (Hall of Fame) to seed the next generation
-- **Checkpointing** state to `epoch_log.json` and appending summaries to the shared `memory.json`
+It ensures that training runs are:
+- **Resume-safe:** Checkpoints state to `epoch_log.json`.
+- **Traceable:** Maintains full parent-child lineage (genealogy).
+- **Observable:** Pretty-prints leaderboards and fitness trends.
 
 ---
 
-## Architecture Position
+## 🏗️ Architecture Role
 
-```
-Environment
-    │
-    ▼
-Agent (attempts task)
-    │
-    ▼
-EpochTracker.log_performance()   ← records score
-    │
-    ▼
-EpochTracker.get_top_tested_versions()   ← natural selection
-    │
-    ▼
-Mutator (creates next population)
-    │
-    ▼
-EpochTracker.start_epoch()   ← new generation begins
-```
+The `EpochTracker` acts as the source of truth between the **Evaluation Environment** and the **Mutator Engine**:
 
-The `Supervisor` calls `start_epoch()` at the top of each `run()` cycle and `save_checkpoint()` before sleeping.
+1. **Registration:** `Supervisor` asks tracker to `register_agent()`.
+2. **Evaluation:** Agent attempts task; tracker records result via `log_performance()`.
+3. **Selection:** Tracker identifies top performers via `get_top_tested_versions()`.
+4. **Archiving:** Tracker persists epoch summaries to `memory.json`.
 
 ---
 
-## Key Classes & Methods
+## 📊 Data Schema: `AgentVersion`
 
-### `AgentVersion` (dataclass)
+Every agent in a population is represented by an `AgentVersion` dataclass:
 
 | Field | Type | Description |
-|---|---|---|
-| `version_id` | `str` | Unique ID, format: `agent_<uuid8>_e<epoch>` |
-| `epoch` | `int` | Epoch in which this agent was born |
-| `parent_id` | `Optional[str]` | Lineage pointer (`None` for seed agents) |
-| `mutation_params` | `Dict` | Hyperparameters, architecture tags, git branch |
-| `fitness_score` | `float` | Result of evaluation (0.0–1.0) |
-| `status` | `str` | `created` → `tested` or `failed` |
+| :--- | :--- | :--- |
+| `version_id` | `str` | Format: `agent_[UUID8]_e[EPOCH]` (e.g., `agent_a1b2c3d4_e5`). |
+| `epoch` | `int` | The generation index this agent belongs to. |
+| `parent_id` | `str \| None` | ID of the agent this version was mutated from. |
+| `mutation_type` | `str` | e.g., `prompt_tweak`, `tool_swap`, `seed`. |
+| `fitness_score` | `float` | Evaluated performance (normalized 0.0 to 1.0). |
+| `status` | `str` | `created`, `running`, `tested`, `failed`. |
+| `metadata` | `dict` | LLM model, token counts, and environment tags. |
 
 ---
 
-### `EpochTracker`
+## 🛠️ Key Methods Deep Dive
 
-#### Constructor
-```python
-EpochTracker(project_root: str, memory_path: Optional[str] = None)
-```
-Loads state from `evolution/epoch_log.json` if it exists (resume-safe).
+### `start_epoch(self)`
+Resets the transient population dictionary and increments the internal epoch counter. This clears the "working memory" while keeping the `history` and `hall_of_fame` intact.
 
-#### `start_epoch()`
-Increments `current_epoch`, resets the active `population` dict. Call once per Supervisor cycle.
+### `log_performance(self, version_id: str, score: float)`
+Updates the agent's record. If the score is a new high for the current run, the agent is automatically added to the **Hall of Fame**.
 
-#### `register_agent(parent_id, mutation_params) → AgentVersion`
-Creates and tracks a new agent version for the current epoch.
+### `get_top_tested_versions(self, top_n=3)`
+The primary "Selection" operator. It sorts all agents in the current epoch by `fitness_score` (descending) and returns the top $N$. If the current epoch hasn't finished evaluation, it pulls from historical top performers.
 
-#### `log_performance(version_id, score, status="tested")`
-Records the fitness score after evaluation. Appends to `history` for cross-epoch persistence.
-
-#### `get_top_tested_versions(top_n=3) → List[AgentVersion]`
-Returns the top-N fittest agents. Searches the current population first, then falls back to `history` for cross-epoch Hall of Fame lookup.
-
-#### `save_checkpoint()`
-Writes `evolution/epoch_log.json` and appends an `epoch_checkpoint` summary entry to `memory.json` (compatible with the `Supervisor.save_memory()` format).
-
-#### `print_leaderboard(top_n=5)`
-Pretty-prints the Hall of Fame to stdout.
+### `save_checkpoint(self)`
+Performs a dual-write:
+1. **Full State:** `evolution/epoch_log.json` (The entire history and current population).
+2. **Memory Bus:** `evolution/memory.json` (A summary entry for the Supervisor to "remember" previous epoch outcomes).
 
 ---
 
-## Checkpoint Files
+## 🔗 Integration Guide
 
-| File | Purpose |
-|---|---|
-| `evolution/epoch_log.json` | Full checkpoint: epoch number, population size, top versions, full history |
-| `evolution/memory.json` | Shared memory bus — epoch summaries appended alongside bug-fix and feature records |
-
----
-
-## Integration with Supervisor
-
-Add the following to `evolution/supervisor.py`:
-
+### With the Supervisor Loop
 ```python
 from evolution.epoch_tracker import EpochTracker
 
-class Supervisor:
-    def __init__(self, project_root):
-        ...
-        self.epoch_tracker = EpochTracker(project_root)
+tracker = EpochTracker(root="./")
 
-    def run(self, interval=30):
-        while True:
-            self.epoch_tracker.start_epoch()
-            # ... existing bug-fix / feature logic ...
-            self.epoch_tracker.save_checkpoint()
-            time.sleep(interval)
+for epoch in range(MAX_EPOCHS):
+    tracker.start_epoch()
+    
+    # Generate and test agents...
+    agent_v = tracker.register_agent(parent_id="HOF_v4")
+    score = run_test(agent_v)
+    
+    tracker.log_performance(agent_v.version_id, score)
+    tracker.save_checkpoint()
 ```
 
-Pass `agent.version_id` and fitness scores from your test harness into `log_performance()`.
+### Leaderboard Output
+The tracker provides a built-in CLI view of progress:
+```text
+>>> tracker.print_leaderboard()
+
+🏆 Hall of Fame (Top 3)
+--------------------------------------
+1. agent_f8e2_e5  | Score: 0.94 | [Prompt++ Mutation]
+2. agent_d1a0_e4  | Score: 0.89 | [Tool-Selection Swap]
+3. agent_c9b7_e5  | Score: 0.88 | [Seed]
+```
 
 ---
-
-## Version ID Format
-
-```
-agent_3f8a1b2c_e4
-       ^^^^^^^^  ^
-       UUID-8    epoch number
-```
-
-This ensures version IDs are sortable by epoch and globally unique across runs.
-
----
-
-## Related Files
-
-- [`evolution/supervisor.py`](https://github.com/AGI-Corporation/evolution-agent/blob/main/evolution/supervisor.py) — Main orchestration loop
-- [`evolution/version_control.py`](https://github.com/AGI-Corporation/evolution-agent/blob/main/evolution/version_control.py) — GitManager for branch/merge ops
-- [`evolution/memory.json`](https://github.com/AGI-Corporation/evolution-agent/blob/main/evolution/memory.json) — Shared memory bus
-- [`evolution/agents.py`](https://github.com/AGI-Corporation/evolution-agent/blob/main/evolution/agents.py) — Agent definitions (Observer, Architect, etc.)
+*Maintained by the AGI-Corporation Engineering Team.*
